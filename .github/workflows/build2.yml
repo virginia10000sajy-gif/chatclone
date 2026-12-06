@@ -1,0 +1,307 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/example/chatclone
+          cat > settings.gradle.kts <<'EOFX'
+          pluginManagement {
+              repositories {
+                  google()
+                  maven("https://maven-central.storage-download.googleapis.com/maven2/")
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  maven("https://maven-central.storage-download.googleapis.com/maven2/")
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ChatClone"
+          include(":app")
+          EOFX
+          cat > build.gradle.kts <<'EOFX'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOFX
+          cat > gradle.properties <<'EOFX'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=false
+          EOFX
+          cat > app/build.gradle.kts <<'EOFX'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.chatclone"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.chatclone"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOFX
+          cat > app/src/main/AndroidManifest.xml <<'EOFX'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="Chat Clone"
+                  android:theme="@android:style/Theme.Material.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".ReplyService"
+                      android:exported="true"
+                      android:label="Chat Clone"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOFX
+          cat > app/src/main/java/com/example/chatclone/MainActivity.kt <<'EOFX'
+          package com.example.chatclone
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              private lateinit var status: TextView
+
+              private fun field(root: LinearLayout, hint: String, key: String, def: String = "", pass: Boolean = false): EditText {
+                  val p = getSharedPreferences("cfg", 0)
+                  val e = EditText(this)
+                  e.hint = hint
+                  e.setText(p.getString(key, def))
+                  if (pass) e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  e.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                  root.addView(e)
+                  return e
+              }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val p = getSharedPreferences("cfg", 0)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(40, 40, 40, 40)
+                  val sv = ScrollView(this); sv.addView(root); setContentView(sv)
+
+                  val title = TextView(this); title.text = "Chat Clone"; title.textSize = 24f
+                  root.addView(title)
+
+                  val key = field(root, "Anthropic API key", "apikey", pass = true)
+                  val friend = field(root, "Friend's name (as shown in Rubika)", "friend", "12400")
+                  val me = field(root, "Your name inside the exported chat", "me")
+                  val pkg = field(root, "Rubika package name", "pkg", "app.rbmain.a")
+
+                  val save = Button(this); save.text = "Save settings"
+                  save.setOnClickListener {
+                      p.edit().putString("apikey", key.text.toString().trim())
+                          .putString("friend", friend.text.toString().trim())
+                          .putString("me", me.text.toString().trim())
+                          .putString("pkg", pkg.text.toString().trim()).apply()
+                      refresh()
+                  }
+                  root.addView(save)
+
+                  val imp = Button(this); imp.text = "Import my chat file (.txt)"
+                  imp.setOnClickListener {
+                      save.performClick()
+                      val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                      i.addCategory(Intent.CATEGORY_OPENABLE); i.type = "*/*"
+                      startActivityForResult(i, 1)
+                  }
+                  root.addView(imp)
+
+                  val acc = Button(this); acc.text = "Grant notification access"
+                  acc.setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                  root.addView(acc)
+
+                  val sw = Switch(this); sw.text = "Auto-reply ON"; sw.textSize = 20f
+                  sw.isChecked = p.getBoolean("on", false)
+                  sw.setOnCheckedChangeListener { _, c -> p.edit().putBoolean("on", c).apply(); refresh() }
+                  sw.setPadding(0, 30, 0, 30)
+                  root.addView(sw)
+
+                  status = TextView(this); status.gravity = Gravity.START
+                  root.addView(status)
+                  refresh()
+              }
+
+              private fun refresh() {
+                  val p = getSharedPreferences("cfg", 0)
+                  val n = p.getString("style", "")!!.lines().count { it.isNotBlank() }
+                  val acc = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")?.contains(packageName) == true
+                  status.text = "Learned messages: $n\nNotification access: ${if (acc) "yes" else "NO"}\n" +
+                      "API key: ${if (p.getString("apikey", "")!!.isNotBlank()) "set" else "missing"}\n" +
+                      "Auto-reply: ${if (p.getBoolean("on", false)) "ON" else "off"}\n" +
+                      "Last: ${p.getString("last", "-")}"
+              }
+
+              override fun onResume() { super.onResume(); refresh() }
+
+              override fun onActivityResult(rc: Int, res: Int, data: Intent?) {
+                  super.onActivityResult(rc, res, data)
+                  if (rc != 1 || res != RESULT_OK || data?.data == null) return
+                  val p = getSharedPreferences("cfg", 0)
+                  val me = p.getString("me", "")!!
+                  if (me.isBlank()) { Toast.makeText(this, "Enter your name in the chat first", Toast.LENGTH_LONG).show(); return }
+                  val text = contentResolver.openInputStream(data.data!!)!!.bufferedReader().readText()
+                  val mine = mutableListOf<String>()
+                  for (line in text.lines()) {
+                      val i = line.indexOf("$me:")
+                      if (i < 0) continue
+                      val m = line.substring(i + me.length + 1).trim()
+                      if (m.length < 2 || m.contains("<Media") || m.contains("omitted")) continue
+                      mine.add(m)
+                  }
+                  var style = mine.takeLast(250).joinToString("\n")
+                  if (style.length > 7000) style = style.takeLast(7000)
+                  p.edit().putString("style", style).apply()
+                  Toast.makeText(this, "Learned ${mine.size} messages", Toast.LENGTH_LONG).show()
+                  refresh()
+              }
+          }
+          EOFX
+          cat > app/src/main/java/com/example/chatclone/ReplyService.kt <<'EOFX'
+          package com.example.chatclone
+
+          import android.app.Notification
+          import android.app.RemoteInput
+          import android.content.Intent
+          import android.os.Bundle
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import kotlin.concurrent.thread
+
+          class ReplyService : NotificationListenerService() {
+              private val history = JSONArray()
+              private var lastHandled = ""
+              private var lastSent = ""
+
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  val p = getSharedPreferences("cfg", 0)
+                  if (!p.getBoolean("on", false)) return
+                  if (sbn.packageName != p.getString("pkg", "app.rbmain.a")) return
+                  val n = sbn.notification
+                  if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+                  val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+                  val friend = p.getString("friend", "") ?: ""
+                  if (friend.isBlank() || !title.contains(friend)) return
+                  val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
+                  if (text == lastSent || sbn.key + text == lastHandled) return
+                  val action = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return
+                  lastHandled = sbn.key + text
+                  thread {
+                      try {
+                          val reply = askClaude(text, p.getString("apikey", "") ?: "", p.getString("style", "") ?: "")
+                          if (reply.isBlank()) return@thread
+                          val ri = action.remoteInputs
+                          val i = Intent()
+                          val b = Bundle()
+                          b.putCharSequence(ri[0].resultKey, reply)
+                          RemoteInput.addResultsToIntent(ri, i, b)
+                          lastSent = reply
+                          action.actionIntent.send(this, 0, i)
+                          p.edit().putString("last", "$text -> $reply").apply()
+                      } catch (e: Exception) {
+                          p.edit().putString("last", "Error: ${e.message}").apply()
+                      }
+                  }
+              }
+
+              private fun askClaude(msg: String, key: String, style: String): String {
+                  history.put(JSONObject().put("role", "user").put("content", msg))
+                  while (history.length() > 12) history.remove(0)
+                  val system = "You are replying on behalf of the phone owner to their friend in a messenger. " +
+                      "The friend knows you are an AI that talks like the owner. Write in the same language, tone, slang, length and emoji habits " +
+                      "as the owner's real messages below. Keep replies short and natural, like a chat message. " +
+                      "If the friend asks a practical question, answer it correctly and helpfully in the owner's voice (use web search if needed). " +
+                      "Never invent plans, promises, or share money or private secrets; for those say you will answer later yourself. " +
+                      "Output only the message text.\n\nOwner's real messages:\n$style"
+                  val body = JSONObject()
+                      .put("model", "claude-haiku-5-5")
+                      .put("max_tokens", 400)
+                      .put("system", system)
+                      .put("messages", history)
+                      .put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)))
+                  val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("content-type", "application/json")
+                  c.setRequestProperty("x-api-key", key)
+                  c.setRequestProperty("anthropic-version", "2023-06-01")
+                  c.connectTimeout = 20000; c.readTimeout = 60000
+                  c.doOutput = true
+                  c.outputStream.use { it.write(body.toString().toByteArray()) }
+                  val ok = c.responseCode in 200..299
+                  val resp = (if (ok) c.inputStream else c.errorStream).bufferedReader().readText()
+                  if (!ok) { history.remove(history.length() - 1); throw Exception("API ${c.responseCode}: ${resp.take(120)}") }
+                  val content = JSONObject(resp).getJSONArray("content")
+                  val sb = StringBuilder()
+                  for (k in 0 until content.length()) {
+                      val o = content.getJSONObject(k)
+                      if (o.optString("type") == "text") sb.append(o.optString("text"))
+                  }
+                  val out = sb.toString().trim()
+                  if (out.isNotBlank()) history.put(JSONObject().put("role", "assistant").put("content", out))
+                  else history.remove(history.length() - 1)
+                  return out
+              }
+          }
+          EOFX
+      - name: Build
+        run: |
+          for i in 1 2 3 4 5 6; do
+            gradle assembleDebug --no-daemon && exit 0
+            echo "retry $i"
+            sleep 60
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChatClone-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
